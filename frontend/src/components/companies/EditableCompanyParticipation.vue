@@ -166,7 +166,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch, computed } from "vue";
+import { ref, reactive, computed } from "vue";
 import useToast from "@/lib/toast";
 import { useQuery } from "@pinia/colada";
 import { getAllEvents } from "@/api/events";
@@ -261,10 +261,12 @@ const editForm = reactive<UpdateCompanyParticipationData>({
 
 const NO_PACKAGE_VALUE = "none";
 
+const currentPackageId = computed(() =>
+  props.participation.package ? String(props.participation.package) : "",
+);
+
 const selectedPackageId = ref<string>(
-  props.participation.package
-    ? String(props.participation.package)
-    : NO_PACKAGE_VALUE,
+  currentPackageId.value || NO_PACKAGE_VALUE,
 );
 const packageMutation = useCompanyParticipationPackageMutation();
 packageMutation.companyId.value = props.companyId;
@@ -303,9 +305,6 @@ const packageOptions = computed(() => {
   }));
 });
 
-const currentPackageId = computed(() =>
-  props.participation.package ? String(props.participation.package) : "",
-);
 const pkgQuery = usePackageQuery(currentPackageId);
 const packageName = computed(() => {
   if (!currentPackageId.value) return null;
@@ -325,50 +324,32 @@ const startEditing = () => {
   const confirmedDate = props.participation.confirmed;
   editForm.confirmed = formatToDatetimeLocal(confirmedDate);
   editForm.notes = props.participation.notes;
-  selectedPackageId.value = props.participation.package
-    ? String(props.participation.package)
-    : NO_PACKAGE_VALUE;
+  selectedPackageId.value = currentPackageId.value || NO_PACKAGE_VALUE;
 };
-
-watch(
-  () => props.participation.package,
-  (newVal) => {
-    if (!isEditing.value) {
-      selectedPackageId.value = newVal ? String(newVal) : NO_PACKAGE_VALUE;
-    }
-  },
-);
 
 const cancelEditing = () => {
   isEditing.value = false;
-  selectedPackageId.value = props.participation.package
-    ? String(props.participation.package)
-    : NO_PACKAGE_VALUE;
+  selectedPackageId.value = currentPackageId.value || NO_PACKAGE_VALUE;
 };
 
 const saveChanges = async () => {
   isSaving.value = true;
 
   try {
-    const currentPkgId = props.participation.package
-      ? String(props.participation.package)
-      : "";
+    const nextPackageId =
+      selectedPackageId.value === NO_PACKAGE_VALUE
+        ? ""
+        : selectedPackageId.value;
 
-    if (
-      (selectedPackageId.value === NO_PACKAGE_VALUE ||
-        !selectedPackageId.value) &&
-      currentPkgId
-    ) {
-      deletePackageMutation.companyId.value = props.companyId;
-      await deletePackageMutation.mutateAsync();
-    } else if (
-      selectedPackageId.value &&
-      selectedPackageId.value !== NO_PACKAGE_VALUE &&
-      selectedPackageId.value !== currentPkgId
-    ) {
-      packageMutation.companyId.value = props.companyId;
-      packageMutation.packageId.value = selectedPackageId.value;
-      await packageMutation.mutateAsync();
+    if (nextPackageId !== currentPackageId.value) {
+      if (nextPackageId) {
+        packageMutation.companyId.value = props.companyId;
+        packageMutation.packageId.value = nextPackageId;
+        await packageMutation.mutateAsync();
+      } else {
+        deletePackageMutation.companyId.value = props.companyId;
+        await deletePackageMutation.mutateAsync();
+      }
     }
 
     const dataToSend = {

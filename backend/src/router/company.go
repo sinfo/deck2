@@ -640,7 +640,11 @@ func setCompanyPackage(w http.ResponseWriter, r *http.Request) {
 
 	params := mux.Vars(r)
 	companyID, _ := primitive.ObjectIDFromHex(params["id"])
-	packageID, _ := primitive.ObjectIDFromHex(params["packageID"])
+	packageID, err := primitive.ObjectIDFromHex(params["packageID"])
+	if err != nil {
+		http.Error(w, "Invalid package ID: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 
 	if _, err := mongodb.Companies.GetCompany(companyID); err != nil {
 		http.Error(w, "Invalid company ID: "+err.Error(), http.StatusNotFound)
