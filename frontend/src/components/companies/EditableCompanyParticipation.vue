@@ -118,11 +118,12 @@
           <div class="space-y-2">
             <Label for="package-select">Package</Label>
             <div>
-              <Select v-model="selectedPackageId">
+              <Select v-model="selectedPackageId" :disabled="isSaving">
                 <SelectTrigger>
                   <SelectValue placeholder="Select package" />
                 </SelectTrigger>
                 <SelectContent>
+                  <SelectItem :value="NO_PACKAGE_VALUE">None</SelectItem>
                   <SelectItem
                     v-for="opt in packageOptions"
                     :key="opt.id"
@@ -137,12 +138,6 @@
                 class="text-xs text-muted-foreground mt-1"
               >
                 Loading packages...
-              </div>
-              <div
-                v-if="isPackageUpdating"
-                class="text-xs text-muted-foreground mt-1"
-              >
-                Updating package...
               </div>
               <div
                 v-if="!isPackageLoading && packageOptions.length === 0"
@@ -171,18 +166,21 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, watch, computed } from "vue";
+import { ref, reactive, computed } from "vue";
 import useToast from "@/lib/toast";
 import { useQuery } from "@pinia/colada";
 import { getAllEvents } from "@/api/events";
 import { getAllMembers } from "@/api/members";
-import { useCompanyParticipationMutation } from "@/mutations/companies";
+import {
+  useCompanyParticipationMutation,
+  useCompanyParticipationPackageMutation,
+  useDeleteCompanyParticipationPackageMutation,
+} from "@/mutations/companies";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import MemberSelect from "@/components/members/MemberSelect.vue";
-import { useCompanyParticipationPackageMutation } from "@/mutations/companies";
 import { usePackagesQuery, usePackageQuery } from "@/mutations/packages";
 import { usePermissions } from "@/composables/usePermissions";
 import type { Package } from "@/dto/packages";
@@ -261,14 +259,20 @@ const editForm = reactive<UpdateCompanyParticipationData>({
   notes: props.participation.notes,
 });
 
-const packageOptions = ref<{ id: string; name: string }[]>([]);
-const selectedPackageId = ref<string>(
+const NO_PACKAGE_VALUE = "none";
+
+const currentPackageId = computed(() =>
   props.participation.package ? String(props.participation.package) : "",
 );
-const packageName = ref<string | null>(null);
-const isPackageUpdating = ref(false);
+
+const selectedPackageId = ref<string>(
+  currentPackageId.value || NO_PACKAGE_VALUE,
+);
 const packageMutation = useCompanyParticipationPackageMutation();
 packageMutation.companyId.value = props.companyId;
+
+const deletePackageMutation = useDeleteCompanyParticipationPackageMutation();
+deletePackageMutation.companyId.value = props.companyId;
 
 const { toast } = useToast();
 
@@ -284,6 +288,33 @@ const { data: membersData } = useQuery({
   query: () => getAllMembers(),
 });
 
+const packageOptions = computed(() => {
+  const allPkgs = (packagesData.value || []) as Package[];
+  const eventId = props.participation?.event;
+  if (!eventId) return [];
+
+  const ev = eventsData.value?.data?.find((e) => e.id === eventId);
+  if (!ev) return allPkgs.map((p) => ({ id: String(p.id), name: p.name }));
+
+  const name = String(ev.name || "");
+  const pkgs = allPkgs.filter((ap) => String(ap.name || "").startsWith(name));
+
+  return pkgs.map((p) => ({
+    id: String(p.id),
+    name: p.name || "(no name)",
+  }));
+});
+
+const pkgQuery = usePackageQuery(currentPackageId);
+const packageName = computed(() => {
+  if (!currentPackageId.value) return null;
+  const pkgFromList = (packagesData.value as Package[] | undefined)?.find(
+    (p) => String(p.id) === currentPackageId.value,
+  );
+  if (pkgFromList) return pkgFromList.name;
+  return pkgQuery.data.value?.name || null;
+});
+
 const startEditing = () => {
   // entering edit mode for participation
   isEditing.value = true;
@@ -293,112 +324,34 @@ const startEditing = () => {
   const confirmedDate = props.participation.confirmed;
   editForm.confirmed = formatToDatetimeLocal(confirmedDate);
   editForm.notes = props.participation.notes;
-
-  // Load event packages for selection (no-op if events not yet loaded)
-  loadEventPackages(props.participation.event);
+  selectedPackageId.value = currentPackageId.value || NO_PACKAGE_VALUE;
 };
-
-const loadEventPackages = async (eventId: number) => {
-  packageOptions.value = [];
-  const ev = eventsData.value?.data?.find((e) => e.id === eventId);
-
-  if (!ev) return;
-
-  try {
-    const allPkgs = (packagesData.value || []) as Package[];
-    const name = String(ev.name || "");
-    const pkgs =
-      eventId != null
-        ? allPkgs.filter((ap) => String(ap.name || "").startsWith(name))
-        : [];
-
-    packageOptions.value = pkgs.map((p) => ({
-      id: String(p.id),
-      name: p.name || "(no name)",
-    }));
-  } catch (err) {
-    console.error("Failed to load packages for event:", err);
-    packageOptions.value = [];
-  }
-};
-
-const pkgQuery = usePackageQuery(selectedPackageId);
-const packageData = pkgQuery.data;
-
-watch(
-  () => packageData.value,
-  (val) => {
-    packageName.value = val?.name || null;
-  },
-  { immediate: true },
-);
-
-watch(
-  () => props.participation.package,
-  (newVal) => {
-    selectedPackageId.value = newVal ? String(newVal) : "";
-  },
-);
-
-watch(
-  () => eventsData.value?.data,
-  (newVal) => {
-    if (isEditing.value && newVal) {
-      loadEventPackages(props.participation.event);
-    }
-  },
-);
-
-const onPackageChange = async () => {
-  if (!selectedPackageId.value) return;
-  const previous = props.participation.package
-    ? String(props.participation.package)
-    : "";
-  try {
-    isPackageUpdating.value = true;
-    packageMutation.packageId.value = selectedPackageId.value;
-    await packageMutation.mutate();
-    try {
-      await pkgQuery.refetch();
-      packageName.value = packageData.value?.name || null;
-    } catch (err) {
-      console.error("Failed to load package name:", err);
-      packageName.value = null;
-    }
-  } catch (err) {
-    console.error("Failed to update participation package:", err);
-    selectedPackageId.value = previous;
-    try {
-      await pkgQuery.refetch();
-      packageName.value = packageData.value?.name || null;
-    } catch (err) {
-      console.error("Failed to load package name:", err);
-      packageName.value = null;
-    }
-    toast.error({
-      title: "Failed to update package",
-      description:
-        "Could not update the participation package. Your selection was reverted.",
-    });
-  } finally {
-    isPackageUpdating.value = false;
-  }
-};
-
-// Watch for select changes (fires when user picks a package from the Select)
-watch(selectedPackageId, (newVal, oldVal) => {
-  if (newVal === oldVal) return;
-  onPackageChange();
-});
 
 const cancelEditing = () => {
   isEditing.value = false;
+  selectedPackageId.value = currentPackageId.value || NO_PACKAGE_VALUE;
 };
 
 const saveChanges = async () => {
   isSaving.value = true;
 
   try {
+    const nextPackageId =
+      selectedPackageId.value === NO_PACKAGE_VALUE
+        ? ""
+        : selectedPackageId.value;
+
+    if (nextPackageId !== currentPackageId.value) {
+      if (nextPackageId) {
+        packageMutation.companyId.value = props.companyId;
+        packageMutation.packageId.value = nextPackageId;
+        await packageMutation.mutateAsync();
+      } else {
+        deletePackageMutation.companyId.value = props.companyId;
+        await deletePackageMutation.mutateAsync();
+      }
+    }
+
     const dataToSend = {
       ...editForm,
       confirmed: convertDatetimeLocalToISO(editForm.confirmed!),
@@ -406,11 +359,20 @@ const saveChanges = async () => {
 
     updateMutation.companyId.value = props.companyId;
     updateMutation.data.value = dataToSend;
-    updateMutation.mutate();
+    await updateMutation.mutateAsync();
+
+    toast.success({
+      title: "Participation updated",
+      description: "Company participation has been updated successfully.",
+    });
 
     isEditing.value = false;
   } catch (error) {
     console.error("Failed to update company participation:", error);
+    toast.error({
+      title: "Failed to update participation",
+      description: "Could not update company participation. Please try again.",
+    });
   } finally {
     isSaving.value = false;
   }
